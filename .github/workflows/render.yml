@@ -36,7 +36,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ ! -f "package.json" ] && ! find . -maxdepth 3 -name "generate_voice.py" | grep -q .; then
-            ZIP_FILE=$(find . -maxdepth 2 -name "*.zip" | head -n 1 || true)
+            ZIP_FILE=$(find . -maxdepth 2 -name "*.zip" | sort | tail -n 1 || true)
             if [ -n "$ZIP_FILE" ]; then
               echo "Unzipping $ZIP_FILE..."
               unzip -o "$ZIP_FILE" -d .
@@ -52,35 +52,60 @@ jobs:
           echo "Detected project root: $WORKDIR"
           echo "workdir=$WORKDIR" >> "$GITHUB_OUTPUT"
 
-      - name: Patch src/world.tsx imports (auto-fix)
+      - name: Patch src/world.tsx & src/lightkit.tsx (auto-fix)
         working-directory: ${{ steps.locate.outputs.workdir }}
         shell: bash
         run: |
           python3 - << 'PY'
           from pathlib import Path
-          p = Path("src/world.tsx")
-          txt = p.read_text(encoding="utf-8")
-          txt = txt.replace(
+
+          # 1. Fix src/world.tsx imports (idempotent)
+          wp = Path("src/world.tsx")
+          wt = wp.read_text(encoding="utf-8")
+          wt = wt.replace(
               "import { ct, glowTex, puffTex, starTex, plankTex, starsTex, boardTex } from './tex2';",
               "import { ct, glowTex, puffTex, starTex, plankTex, starsTex, boardTex, steelTex, ironTex } from './tex2';",
           )
-          txt = txt.replace(
+          wt = wt.replace(
               "import { tm, stoneTex, steelTex, ironTex, brassTex, rustTex, timberTex } from './tex3';",
               "import { tm, stoneTex, brassTex, rustTex, timberTex } from './tex3';",
           )
-          cues_hdr = txt.split("from './cues'")[0]
+          cues_hdr = wt.split("from './cues'")[0]
           if "ARTHUR_Z" not in cues_hdr:
-              txt = txt.replace(
+              wt = wt.replace(
                   "PLAT_Y, RAIL_TOP_Y, WHEEL_R, WHEEL_HUB_Y, WHEEL_NEAR_Z, TRACK_Z,",
                   "PLAT_Y, RAIL_TOP_Y, WHEEL_R, WHEEL_HUB_Y, WHEEL_NEAR_Z, TRACK_Z, ARTHUR_Z,",
               )
           if "cutOf," not in cues_hdr:
-              txt = txt.replace(
+              wt = wt.replace(
                   "V3, T, palette, sunDir, shotNo, prog, sprog, clamp, lerp, rnd,",
                   "V3, T, palette, sunDir, shotNo, cutOf, prog, sprog, clamp, lerp, rnd,",
               )
-          p.write_text(txt, encoding="utf-8")
-          print("Patched src/world.tsx imports OK")
+          wp.write_text(wt, encoding="utf-8")
+
+          # 2. Fix src/lightkit.tsx unterminated single-quoted strings (idempotent)
+          NL = chr(10)
+          ESC_N = chr(92) + "n"
+          lp = Path("src/lightkit.tsx")
+          lt = lp.read_text(encoding="utf-8").replace(chr(13) + NL, NL)
+          for a, b in [
+              ("#include <common>', '#include <common>" + NL + "varying",
+               "#include <common>', '#include <common>" + ESC_N + "varying"),
+              ("#include <project_vertex>', '#include <project_vertex>" + NL + "vRw",
+               "#include <project_vertex>', '#include <project_vertex>" + ESC_N + "vRw"),
+              ("#include <lights_fragment_end>', '#include <lights_fragment_end>" + NL + "reflectedLight",
+               "#include <lights_fragment_end>', '#include <lights_fragment_end>" + ESC_N + "reflectedLight"),
+          ]:
+              lt = lt.replace(a, b)
+          lt = lt.replace(
+              "isSw = /swiftshader|llvmpipe|software|subzero/i.test(rname);",
+              "isSw = !rname || /swiftshader|llvmpipe|software|subzero/i.test(rname);",
+          )
+          for i, line in enumerate(lt.splitlines(), 1):
+              if "#include <" in line and not line.strip().startswith(("//", "*")) and "`" not in line:
+                  assert line.count("'") % 2 == 0, f"Broken quote at lightkit.tsx:{i}: {line}"
+          lp.write_text(lt, encoding="utf-8")
+          print("Patched src/world.tsx & src/lightkit.tsx OK")
           PY
 
       - name: Install system dependencies (ffmpeg, espeak-ng, Chromium WebGL libs)
